@@ -1,58 +1,45 @@
-ASM=nasm
-CC=gcc
+CXX      := g++
+LD       := ld
 
-SRC_DIR=src
-TOOLS_DIR=tools
-BUILD_DIR=build
+CXXFLAGS := -std=c++20 -ffreestanding -fno-stack-protector -fno-stack-check \
+            -fno-PIC -fno-PIE -fno-exceptions -fno-rtti \
+            -m64 -march=x86-64 -mno-80387 -mno-mmx -mno-sse -mno-sse2 \
+            -mno-red-zone -mcmodel=kernel -Wall -Wextra
 
-.PHONY: all floppy_image kernel bootloader clean always tools_fat
+LDFLAGS  := -m elf_x86_64 -nostdlib -static -z max-page-size=0x1000 -T linker.lds
 
-all: floppy_image tools_fat
+BUILD    := build
+ISO_ROOT := $(BUILD)/iso_root
+KERNEL   := $(BUILD)/kernel.elf
+ISO      := $(BUILD)/os.iso
 
-#
-# Floppy image
-#
-floppy_image: $(BUILD_DIR)/main_floppy.img
+.PHONY: all clean
 
-$(BUILD_DIR)/main_floppy.img: bootloader kernel
-	dd if=/dev/zero of=$(BUILD_DIR)/main_floppy.img bs=512 count=2880
-	mkfs.fat -F 12 -n "NBOS" $(BUILD_DIR)/main_floppy.img
-	dd if=$(BUILD_DIR)/bootloader.bin of=$(BUILD_DIR)/main_floppy.img conv=notrunc
-	mcopy -i $(BUILD_DIR)/main_floppy.img $(BUILD_DIR)/kernel.bin "::kernel.bin"
-	mcopy -i $(BUILD_DIR)/main_floppy.img test.txt "::test.txt"
+all: $(ISO)
 
-#
-# Bootloader
-#
-bootloader: $(BUILD_DIR)/bootloader.bin
+$(BUILD)/main.o: src/kernel/main.cpp src/kernel/limine.h
+	mkdir -p $(BUILD)
+	$(CXX) $(CXXFLAGS) -c $< -o $@
 
-$(BUILD_DIR)/bootloader.bin: always
-	$(ASM) $(SRC_DIR)/bootloader/boot.asm -f bin -o $(BUILD_DIR)/bootloader.bin
+$(KERNEL): $(BUILD)/main.o linker.lds
+	$(LD) $(LDFLAGS) $(BUILD)/main.o -o $@
 
-#
-# Kernel
-#
-kernel: $(BUILD_DIR)/kernel.bin
+$(ISO): $(KERNEL) limine.conf
+	rm -rf $(ISO_ROOT)
+	mkdir -p $(ISO_ROOT)/boot/limine $(ISO_ROOT)/EFI/BOOT
+	cp $(KERNEL) $(ISO_ROOT)/boot/
+	cp limine.conf \
+	   limine-binary/limine-bios.sys \
+	   limine-binary/limine-bios-cd.bin \
+	   limine-binary/limine-uefi-cd.bin \
+	   $(ISO_ROOT)/boot/limine/
+	cp limine-binary/BOOTX64.EFI $(ISO_ROOT)/EFI/BOOT/
+	xorriso -as mkisofs -R -r -J -b boot/limine/limine-bios-cd.bin \
+	    -no-emul-boot -boot-load-size 4 -boot-info-table -hfsplus \
+	    -apm-block-size 2048 --efi-boot boot/limine/limine-uefi-cd.bin \
+	    -efi-boot-part --efi-boot-image --protective-msdos-label \
+	    $(ISO_ROOT) -o $(ISO)
+	./limine-binary/limine bios-install $(ISO)
 
-$(BUILD_DIR)/kernel.bin: always
-	$(ASM) $(SRC_DIR)/kernel/main.asm -f bin -o $(BUILD_DIR)/kernel.bin
-
-#
-# Tools
-#
-tools_fat: $(BUILD_DIR)/tools/fat
-$(BUILD_DIR)/tools/fat: always $(TOOLS_DIR)/fat/fat.c
-	mkdir -p $(BUILD_DIR)/tools
-	$(CC) -g -o $(BUILD_DIR)/tools/fat $(TOOLS_DIR)/fat/fat.c
-
-#
-# Always
-#
-always:
-	mkdir -p $(BUILD_DIR)
-
-#
-# Clean
-#
 clean:
-	rm -rf $(BUILD_DIR)/*
+	rm -rf $(BUILD)

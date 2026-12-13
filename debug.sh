@@ -1,1 +1,0 @@
-~/bochs/bochs/bochs -q -f bochs_config -dbg
